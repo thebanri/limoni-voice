@@ -387,3 +387,32 @@ func clip(s string, max int) string {
 	}
 	return s
 }
+
+// SeedChatHistory takes messages kept from earlier visits of the room (a server's chat) as if
+// they had been said in it, so they are handed to members who join.
+func (n *P2PNode) SeedChatHistory(entries []ChatEntry) {
+	for _, e := range entries {
+		n.recordChat(e)
+	}
+}
+
+// ChatHistory is a copy of the room's kept chat, oldest first.
+func (n *P2PNode) ChatHistory() []ChatEntry {
+	n.chatMu.Lock()
+	defer n.chatMu.Unlock()
+	return append([]ChatEntry(nil), n.chatLog...)
+}
+
+// ShareChatHistory hands our chat to every member, as members do to one who joins: in a
+// server each member keeps the chat, and one coming in may have what the others lack.
+func (n *P2PNode) ShareChatHistory() {
+	n.mu.RLock()
+	ids := make([]string, 0, len(n.Peers))
+	for id := range n.Peers {
+		ids = append(ids, id)
+	}
+	n.mu.RUnlock()
+	for _, id := range ids {
+		n.shareChatHistoryLater(id)
+	}
+}

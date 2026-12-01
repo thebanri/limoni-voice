@@ -29,15 +29,21 @@ func (a *AudioEngine) SetScreenAudioSource(peerID string) {
 	if peerID == "" {
 		return
 	}
+	a.screen = newStreamAudio(peerID, screenAudioDelayFrames)
+}
+
+// newStreamAudio is a sender's Opus stream played delayFrames (at least 1) behind; nil when no
+// decoder can be made.
+func newStreamAudio(peerID string, delayFrames int) *screenAudio {
 	dec, err := voice.NewDecoder(AudioSampleRate, AudioFrameSamples)
 	if err != nil {
-		return
+		return nil
 	}
 	sa := &screenAudio{peerID: peerID, jitter: voice.NewJitterBuffer(dec, 20*time.Millisecond)}
-	for range screenAudioDelayFrames {
+	for range delayFrames {
 		sa.delay = append(sa.delay, make([]int16, AudioFrameSamples))
 	}
-	a.screen = sa
+	return sa
 }
 
 // ScreenAudioVolumeFor returns how loud a sharer's stream sound plays (1 = as sent). Each
@@ -80,15 +86,18 @@ func (a *AudioEngine) PlayScreenAudio(peerID string, seq uint32, timestampMs int
 
 // mixScreenAudioLocked adds the delayed screen audio frame to accum. Caller holds a.mu.
 func (a *AudioEngine) mixScreenAudioLocked(accum []float64, audible bool) bool {
-	sa := a.screen
-	if sa == nil {
+	if a.screen == nil {
 		return false
 	}
+	return a.mixStreamLocked(a.screen, a.screenVolumeLocked(a.screen.peerID), accum, audible)
+}
+
+// mixStreamLocked adds sa's delayed frame to accum at vol. Caller holds a.mu.
+func (a *AudioEngine) mixStreamLocked(sa *screenAudio, vol float64, accum []float64, audible bool) bool {
 	kind := sa.jitter.Pull(a.mixScratch)
 	slot := sa.delay[sa.pos]
 	played := false
 	if audible {
-		vol := a.screenVolumeLocked(sa.peerID)
 		for i, s := range slot {
 			if s != 0 {
 				played = true
@@ -139,4 +148,45 @@ func (a *AudioEngine) feedLoopbackReference(out []int16) {
 		return
 	}
 	a.sysAEC.Playback(out)
+}
+
+// musicVolumeKey keeps the /player volume among the stream volumes.
+const musicVolumeKey = "\x00music"
+
+// PlayMusic queues an Opus frame of the room's /player stream, sent by peerID (our own ID for
+// our own player). A frame from another sender starts its stream over.
+func (a *AudioEngine) PlayMusic(peerID string, seq uint32, timestampMs int64, frame []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(frame) == 0 {
+		return
+	}
+	if a.music == nil || a.music.peerID != peerID {
+		if a.music = newStreamAudio(peerID, 1); a.music == nil {
+			return
+		}
+	}
+	a.music.jitter.Push(seq, timestampMs, frame, true, time.Now())
+}
+
+// StopMusic stops playing the /player stream.
+func (a *AudioEngine) StopMusic() {
+	a.mu.Lock()
+	a.music = nil
+	a.mu.Unlock()
+}
+
+// MusicVolume is how loud the /player stream plays here (1 = as sent).
+func (a *AudioEngine) MusicVolume() float64 { return a.ScreenAudioVolumeFor(musicVolumeKey) }
+
+// SetMusicVolume sets the /player volume, kept within 0 and 2, and returns it.
+func (a *AudioEngine) SetMusicVolume(v float64) float64 {
+	return a.SetScreenAudioVolumeFor(musicVolumeKey, v)
+}
+
+func (a *AudioEngine) mixMusicLocked(accum []float64, audible bool) bool {
+	if a.music == nil {
+		return false
+	}
+	return a.mixStreamLocked(a.music, a.screenVolumeLocked(musicVolumeKey), accum, audible)
 }

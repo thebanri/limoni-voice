@@ -657,5 +657,6 @@ func (r *RoomView) controlItems(node *p2p.P2PNode, audio *engine.AudioEngine) []
 		},
 	}
 
-	return []flowItem{mute, deafen, mode, noise, share, watch, test, volume, copyCode, leave}
+	items := append([]flowItem{mute, deafen, mode, noise, share, watch, test, volume, copyCode}, r.playerItems(node, audio)...)
+	return append(items, leave)
 }

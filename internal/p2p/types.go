@@ -66,6 +66,10 @@ const (
 	PacketChatPart         = protocol.PacketChatPart
 	PacketScreenPreview    = protocol.PacketScreenPreview
 	PacketSoundboard       = protocol.PacketSoundboard
+	PacketMusic            = protocol.PacketMusic
+	PacketPlayerState      = protocol.PacketPlayerState
+	PacketPlayerControl    = protocol.PacketPlayerControl
+	PacketMediaRequest     = protocol.PacketMediaRequest
 	PacketPortHop          = protocol.PacketPortHop
 	PacketRoomLocked       = protocol.PacketRoomLocked
 	PacketFileHeader       = protocol.PacketFileHeader

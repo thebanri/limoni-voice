@@ -228,6 +228,7 @@ type AudioEngine struct {
 	// Screen share audio (audio_screen.go)
 	screenVolumes map[string]float64 // stream sound level per sharer, by peer ID (missing = 1)
 	screen        *screenAudio
+	music         *screenAudio // the room's /player stream
 	sysMu         sync.Mutex
 	sysAEC        *dsp.LoopbackCanceller
 	sysOut        []int16
@@ -253,6 +254,7 @@ type AudioEngine struct {
 	mixScratch        []int16
 	mixAccum          []float64
 	sfxQueue          [][]byte
+	boardQueue        [][]byte // the /music sound playing
 	clipQueue         [][]byte // a sound file opened from the chat, stopped when its window closes
 	lastSFXTime       map[SoundEffect]time.Time
 	SFXMuted          bool
@@ -428,23 +430,24 @@ func (a *AudioEngine) PlaySound(sfx SoundEffect) {
 	}
 }
 
-// soundboardQueueMax is how much sound effect may still be queued for a /music sound to
-// play: one sent while more is waiting is dropped, so nobody can stack them up.
+// soundboardQueueMax is how much of a /music sound may still be queued for another to play:
+// one sent while more is waiting is dropped, so nobody can stack them up.
 const soundboardQueueMax = 50 // 1 second
 
-// PlaySoundboard plays a /music sound (mono 16-bit PCM) with the sound effects.
-func (a *AudioEngine) PlaySoundboard(pcm []byte) {
+// PlaySoundboard plays a /music sound (mono 16-bit PCM) beside the sound effects; cont is a
+// later part of the sound playing, which always goes on its end.
+func (a *AudioEngine) PlaySoundboard(pcm []byte, cont bool) {
 	if a == nil {
 		return
 	}
 	pcm = padToChunks(pcm)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.Deafened || a.SFXMuted || len(a.sfxQueue) > soundboardQueueMax {
-		return
+	if a.Deafened || a.SFXMuted || (!cont && len(a.boardQueue) > soundboardQueueMax) || (cont && len(a.boardQueue) == 0) {
+		return // a later part with nothing queued: the start was dropped, or /sfx went off
 	}
 	for i := 0; i+AudioChunkSize <= len(pcm); i += AudioChunkSize {
-		a.sfxQueue = append(a.sfxQueue, pcm[i:i+AudioChunkSize])
+		a.boardQueue = append(a.boardQueue, pcm[i:i+AudioChunkSize])
 	}
 }
 
@@ -1590,6 +1593,7 @@ func (a *AudioEngine) renderFrame(out []int16) {
 			pv.jitter.Pull(a.mixScratch)
 		}
 		a.mixScreenAudioLocked(accum, false)
+		a.mixMusicLocked(accum, false)
 	default:
 		for id, pv := range a.peerVoices {
 			if pv.jitter.Pull(a.mixScratch) == voice.FrameNone {
@@ -1621,9 +1625,16 @@ func (a *AudioEngine) renderFrame(out []int16) {
 		if a.mixScreenAudioLocked(accum, true) {
 			active = true
 		}
+		if a.mixMusicLocked(accum, true) {
+			active = true
+		}
 		if len(a.sfxQueue) > 0 {
 			addPCM(a.sfxQueue[0])
 			a.sfxQueue = a.sfxQueue[1:]
+		}
+		if len(a.boardQueue) > 0 {
+			addPCM(a.boardQueue[0])
+			a.boardQueue = a.boardQueue[1:]
 		}
 		if len(a.clipQueue) > 0 {
 			addPCM(a.clipQueue[0])
@@ -1812,6 +1823,7 @@ func (a *AudioEngine) ToggleSFXMute() bool {
 	a.SFXMuted = !a.SFXMuted
 	if a.SFXMuted {
 		a.sfxQueue = a.sfxQueue[:0]
+		a.boardQueue = nil
 	}
 	return a.SFXMuted
 }
@@ -1822,6 +1834,7 @@ func (a *AudioEngine) SetSFXMuted(val bool) {
 	a.SFXMuted = val
 	if a.SFXMuted {
 		a.sfxQueue = a.sfxQueue[:0]
+		a.boardQueue = nil
 	}
 }
 
@@ -1933,6 +1946,7 @@ func (a *AudioEngine) ClearAllPeers() {
 	a.peerJitterBuffers = make(map[string]*PeerJitterBuffer)
 	a.peerVoices = make(map[string]*peerVoice)
 	a.PeerWaves = make(map[string][]float64)
+	a.music = nil
 }
 
 // Helpers for PCM processing

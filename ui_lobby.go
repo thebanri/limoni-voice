@@ -55,9 +55,16 @@ type LobbyView struct {
 	OnOpenTestModal  func()
 	OnOpenRelayModal func()
 	OnCycleLanguage  func()
-	RelayURL         string
-	RelayOnline      bool
-	RelayStatus      string
+
+	// Servers (servers.go): the list, and what its buttons do.
+	Servers        []Server
+	OnOpenServer   func(Server)
+	OnNewServer    func()
+	OnAddServer    func() // the key in the join field
+	OnRemoveServer func(Server)
+	RelayURL       string
+	RelayOnline    bool
+	RelayStatus    string
 }
 
 func GenerateMicrophoneModel() graphics.Model3D {
@@ -396,12 +403,15 @@ func (l *LobbyView) renderControls(frame *terminal.Frame, area cell.Rect) {
 		layout.Fixed(4), // Nickname block
 		layout.Fixed(7), // Host room block (Key + PIN + Buttons)
 		layout.Fixed(6), // Join room block
-		layout.Fill(),   // Information block
+		layout.Fixed(uint16(3+max(1, min(len(l.Servers), maxLobbyServers)))), // Servers block
+		layout.Fill(), // Information block
 	)
 	vSplits := vl.Split(inner)
-	if len(vSplits) < 4 {
+	if len(vSplits) < 5 {
 		return
 	}
+	l.renderServers(frame, vSplits[3])
+	vSplits = append(vSplits[:3], vSplits[4])
 
 	nickArea := vSplits[0]
 	hostArea := vSplits[1]
@@ -897,4 +907,83 @@ func putClipped(buf *buffer.Buffer, x, y uint16, w int, s string, st cell.Style)
 	n := int(buf.SetStringWithin(x, y, s, st, uint16(w-1)))
 	buf.SetCell(x+uint16(n), y, cell.Cell{Content: '…', Style: st})
 	return n + 1
+}
+
+// maxLobbyServers is how many servers the lobby lists; F6 to F10 open them.
+const maxLobbyServers = 5
+
+// renderServers draws the list of servers: a click (or F6 to F10) opens one, [x] takes it off
+// the list, and the last row makes a new one or adds the key in the join field.
+func (l *LobbyView) renderServers(frame *terminal.Frame, area cell.Rect) {
+	theme := CurrentTheme()
+	block := widgets.Block{
+		Title:         T(" [4] SERVERS (KEEP MESSAGES & PICTURES) "),
+		TitleStyle:    cell.Style{Fg: theme.TextMuted},
+		Borders:       widgets.BorderAll,
+		BorderSymbols: widgets.SymbolsRounded,
+		BorderStyle:   cell.Style{Fg: theme.Border},
+		Style:         cell.Style{Bg: theme.SurfaceBg},
+	}
+	frame.RenderWidget(block, area)
+	in := block.Inner(area)
+	if in.Width < 10 || in.Height == 0 {
+		return
+	}
+	buf := frame.Buffer
+	text := cell.Style{Fg: theme.Text, Bg: theme.SurfaceBg}
+	muted := cell.Style{Fg: theme.TextMuted, Bg: theme.SurfaceBg}
+	button := cell.Style{Fg: theme.Accent, Bg: theme.SurfaceBg, Modifier: cell.ModifierBold}
+	for y := in.Y; y < in.Y+in.Height; y++ {
+		for x := in.X; x < in.X+in.Width; x++ {
+			buf.SetCell(x, y, cell.Cell{Content: ' ', Style: muted})
+		}
+	}
+
+	y := in.Y
+	if len(l.Servers) == 0 {
+		putClipped(buf, in.X+1, y, int(in.Width)-1, T("No servers yet: make one, or add a friend's key"), muted)
+		y++
+	}
+	for i, s := range l.Servers {
+		if i >= maxLobbyServers || y >= in.Y+in.Height-1 {
+			break
+		}
+		remove := " [x]"
+		w := int(in.Width) - 1 - len(remove)
+		used := putClipped(buf, in.X+1, y, w, fmt.Sprintf("[F%d] ▸ %s", 6+i, s.Name), text)
+		clickable(frame, cell.NewRect(in.X+1, y, uint16(max(used, 1)), 1), func(_ driver.MouseEvent) {
+			if l.OnOpenServer != nil {
+				l.OnOpenServer(s)
+			}
+		})
+		rx := in.X + in.Width - uint16(len(remove))
+		buf.SetString(rx, y, remove, cell.Style{Fg: theme.Danger, Bg: theme.SurfaceBg})
+		clickable(frame, cell.NewRect(rx+1, y, 3, 1), func(_ driver.MouseEvent) {
+			if l.OnRemoveServer != nil {
+				l.OnRemoveServer(s)
+			}
+		})
+		y++
+	}
+
+	x := in.X + 1
+	for _, b := range []struct {
+		label string
+		do    func()
+	}{
+		{T("[+ New server]"), l.OnNewServer},
+		{T("[+ Add the key from [3]]"), l.OnAddServer},
+	} {
+		if int(x-in.X) >= int(in.Width) {
+			break
+		}
+		used := putClipped(buf, x, y, int(in.X+in.Width-x), b.label, button)
+		do := b.do
+		clickable(frame, cell.NewRect(x, y, uint16(used), 1), func(_ driver.MouseEvent) {
+			if do != nil {
+				do()
+			}
+		})
+		x += uint16(used) + 2
+	}
 }

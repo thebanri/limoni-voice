@@ -101,6 +101,10 @@ type App struct {
 	imha       *imhaPlay // the /imha easter egg, nil when none plays
 	mediaNote  string
 
+	// The server we are in (app_servers.go)
+	serverMu sync.Mutex
+	server   *serverSession
+
 	// Global push-to-talk
 	pttMu      sync.Mutex
 	pttWatcher ptt.Watcher
@@ -211,14 +215,16 @@ func (a *App) wireNodeCallbacks() {
 	}
 
 	node.OnChatMessage = func(senderID string, nickname string, text string, ts time.Time) {
+		if a.showServerMessage(senderID, nickname, text, ts) {
+			return
+		}
 		audio.PlaySound(engine.SoundChat)
 		a.room.AddChatMessage(nickname, senderID, text, false, ts)
 		a.notifier.Notify(nickname, text)
 	}
 
-	node.OnChatHistory = func(entries []p2p.ChatEntry) {
-		a.room.AddChatHistory(entries, node.LocalID)
-	}
+	node.OnChatHistory = a.showChatHistory
+	node.OnMediaRequest = a.sendServerMedia
 	node.OnChatHistoryToggled = a.chatHistoryNotice
 
 	node.OnFileTransferProgress = func(transferID string, fileName string, transferred int64, total int64, speed float64, isUpload bool, done bool, err error) {
@@ -298,6 +304,11 @@ func (a *App) wireLobbyCallbacks() {
 		a.lobby.SetToast("New room key generated!")
 	}
 	a.lobby.OnOpenTestModal = a.openTestModal
+	a.lobby.Servers = LoadServers()
+	a.lobby.OnOpenServer = a.openServer
+	a.lobby.OnNewServer = a.newServer
+	a.lobby.OnAddServer = a.addServerFromKey
+	a.lobby.OnRemoveServer = a.removeServer
 	a.lobby.OnOpenRelayModal = a.openRelayModal
 	a.lobby.OnCycleLanguage = a.cycleLanguage
 	a.lobby.RelayURL = a.node.RelayURL
@@ -317,6 +328,14 @@ func (a *App) wireRoomCallbacks() {
 		}
 		if strings.EqualFold(trimmed, "/imha") {
 			a.startImha()
+			return
+		}
+		if f := strings.Fields(trimmed); len(f) > 1 && strings.EqualFold(f[0], "/rename") {
+			a.renameServer(strings.TrimSpace(trimmed[len(f[0]):]))
+			return
+		}
+		if f := strings.Fields(trimmed); len(f) > 0 && strings.EqualFold(f[0], "/player") {
+			a.playerCommand(trimmed)
 			return
 		}
 		if f := strings.Fields(trimmed); len(f) > 0 && strings.EqualFold(f[0], "/music") {
@@ -427,6 +446,16 @@ func (a *App) wireRoomCallbacks() {
 		return true
 	}
 	room.OnSendFile = func(filePath string) {
+		if sess := a.serverImageToSend(filePath); sess != nil {
+			go func() {
+				if data, err := os.ReadFile(filePath); err != nil {
+					room.SetToast(fmt.Sprintf("Send error: %v", err))
+				} else {
+					a.sendServerImage(sess, filePath, data)
+				}
+			}()
+			return
+		}
 		if aloneInRoom() {
 			return
 		}
@@ -446,7 +475,7 @@ func (a *App) wireRoomCallbacks() {
 		}()
 	}
 	room.OnSendClipboardImage = func() {
-		if aloneInRoom() {
+		if a.currentServer() == nil && aloneInRoom() {
 			return
 		}
 		// Files copied in a file manager first: they keep their names.
@@ -466,6 +495,13 @@ func (a *App) wireRoomCallbacks() {
 			return
 		}
 		name := "clipboard-" + time.Now().Format("20060102-150405") + "." + ext
+		if sess := a.serverImageToSend(name); sess != nil {
+			a.sendServerImage(sess, name, data)
+			return
+		}
+		if aloneInRoom() {
+			return
+		}
 		room.AddLog(Tf("[FILE] Sending the clipboard image as %s (%s)...", name, formatBytes(int64(len(data)))))
 		if err := node.SendFileBytes(name, data, false); err != nil {
 			room.SetToast(fmt.Sprintf("Send error: %v", err))
@@ -550,7 +586,12 @@ func (a *App) startHost() {
 		fallback = "User_" + a.lobby.CurrentCode[:4]
 	}
 	a.node.Nickname = a.nickname(fallback)
-	a.node.SetRoomLimit(a.lobby.RoomLimit)
+	a.node.KeepRoomCode = a.currentServer() != nil
+	if a.node.KeepRoomCode {
+		a.node.SetRoomLimit(p2p.MaxPeers) // a server holds as many as a room can
+	} else {
+		a.node.SetRoomLimit(a.lobby.RoomLimit)
+	}
 	a.node.HostRoom(a.lobby.CurrentCode)
 	if a.lobby.IsPinProtected {
 		pinVal := strings.TrimSpace(a.lobby.PinState.Value())
@@ -647,18 +688,23 @@ func (a *App) joinRoom(code string) {
 	a.node.RequestJoinRoom(cleanCode, 15*time.Second,
 		func(hostNick string) {
 			a.lobby.IsConnecting = false
-			a.room = NewRoomView()
-			a.currentScreen = ScreenRoom
-			a.audio.PlaySound(engine.SoundJoin)
-			a.room.AddLog(fmt.Sprintf("[+] Successfully joined room %s! (Host: %s)", cleanCode, hostNick))
-			a.room.SetToast(fmt.Sprintf("Joined Room! Host: %s", hostNick))
-			a.showDropHint()
+			a.enterJoinedRoom(cleanCode, hostNick)
 		},
 		func(reason string) {
 			a.lobby.IsConnecting = false
 			a.lobby.SetToast(fmt.Sprintf("❌ %s", reason))
 		},
 	)
+}
+
+// enterJoinedRoom shows the room we joined.
+func (a *App) enterJoinedRoom(name, hostNick string) {
+	a.room = NewRoomView()
+	a.currentScreen = ScreenRoom
+	a.audio.PlaySound(engine.SoundJoin)
+	a.room.AddLog(fmt.Sprintf("[+] Successfully joined room %s! (Host: %s)", name, hostNick))
+	a.room.SetToast(fmt.Sprintf("Joined Room! Host: %s", hostNick))
+	a.showDropHint()
 }
 
 func (a *App) cancelJoin() {
@@ -669,12 +715,14 @@ func (a *App) cancelJoin() {
 
 func (a *App) leaveRoom() {
 	a.audio.PlaySound(engine.SoundLeave)
+	a.closeServer()
 	a.node.LeaveRoom()
 	a.resetToLobby()
 }
 
 // resetToLobby clears the room screen's state and shows the lobby with a fresh room key.
 func (a *App) resetToLobby() {
+	a.closeServer()
 	a.lobby.CurrentCode = GenerateRoomCode()
 	a.lobby.IsPinProtected = false
 	a.lobby.PinState.SetValue("")

@@ -841,6 +841,13 @@ func (n *P2PNode) handleRelaySignal(msg protocol.Signal) {
 		if msgText == "" {
 			msgText = "Server connection error occurred."
 		}
+		if strings.HasPrefix(msgText, "ROOM_IN_USE") && n.IsHost && n.IsConnected && n.KeepRoomCode {
+			n.log("[RELAY] This server is already open on the relay")
+			if cb := n.OnRoomInUse; cb != nil {
+				go cb()
+			}
+			return
+		}
 		if strings.HasPrefix(msgText, "ROOM_IN_USE") && n.IsHost && n.IsConnected && e2ee.IsStrongCode(n.RoomCode) {
 			// Another room already owns this numeric ID on the relay: pick a new one, keep the words.
 			_, words, _ := strings.Cut(n.RoomCode, "-")

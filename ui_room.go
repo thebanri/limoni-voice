@@ -249,8 +249,9 @@ func (r *RoomView) AddChatHistory(entries []p2p.ChatEntry, localID string) {
 	defer r.mu.Unlock()
 	for _, e := range entries {
 		ts := e.Timestamp
+		text, mediaID := chatDisplay(e.Text)
 		if slices.ContainsFunc(r.Messages, func(m RoomMessage) bool {
-			return m.IsChat && m.SenderID == e.SenderID && m.Text == e.Text && m.Timestamp.UnixMilli() == ts.UnixMilli()
+			return m.IsChat && m.SenderID == e.SenderID && m.Text == text && m.Timestamp.UnixMilli() == ts.UnixMilli()
 		}) {
 			continue
 		}
@@ -259,9 +260,10 @@ func (r *RoomView) AddChatHistory(entries []p2p.ChatEntry, localID string) {
 			Timestamp: ts,
 			Sender:    e.Nickname,
 			SenderID:  e.SenderID,
-			Text:      e.Text,
+			Text:      text,
 			IsChat:    true,
 			IsSelf:    e.SenderID == localID,
+			MediaID:   mediaID,
 		})
 		if !r.IsChatFocused {
 			r.UnreadChatCount++
@@ -344,7 +346,7 @@ func (r *RoomView) SendCurrentChat() {
 		case "/help", "/?":
 			r.Messages = append(r.Messages, RoomMessage{
 				Timestamp: time.Now(),
-				Text:      "Commands: /invite, /knock, /copy <text>, /vol [user] [0-200], /send [path], /image <path>, /sound <path>, /music [name path], /code <snippet>, /folder, /lock [pin], /unlock, /history [on|off], /limit [2-10], /kick <user>, /ban <user>, /compact, /mute, /deafen, /sfx, /hop, /nick <name>, /clear",
+				Text:      "Commands: /invite, /knock, /copy <text>, /vol [user] [0-200], /send [path], /image <path>, /sound <path>, /music [name path], /player [folder], /rename <name>, /code <snippet>, /folder, /lock [pin], /unlock, /history [on|off], /limit [2-10], /kick <user>, /ban <user>, /compact, /mute, /deafen, /sfx, /hop, /nick <name>, /clear",
 				IsChat:    false,
 			})
 			r.mu.Unlock()

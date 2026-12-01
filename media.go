@@ -59,6 +59,14 @@ func (a *App) addMedia(m *p2p.FileOffer, isSelf bool) bool {
 	if label == "" || m.IsCode {
 		return false
 	}
+	a.room.AddMediaMessage(m.SenderNick, m.SenderID, label, m.TransferID, isSelf)
+	a.keepMedia(m)
+	return true
+}
+
+// keepMedia keeps a picture or sound to be opened from its chat message (m.TransferID), and
+// puts a picture's preview under the message.
+func (a *App) keepMedia(m *p2p.FileOffer) {
 	a.fileOfferMu.Lock()
 	if a.media == nil {
 		a.media = map[string]*p2p.FileOffer{}
@@ -70,7 +78,6 @@ func (a *App) addMedia(m *p2p.FileOffer, isSelf bool) bool {
 		a.mediaOrder = a.mediaOrder[1:]
 	}
 	a.fileOfferMu.Unlock()
-	a.room.AddMediaMessage(m.SenderNick, m.SenderID, label, m.TransferID, isSelf)
 	if imageFileExts[strings.ToLower(filepath.Ext(m.FileName))] {
 		go func() {
 			if img, err := decodeImage(m.Data); err == nil {
@@ -78,7 +85,6 @@ func (a *App) addMedia(m *p2p.FileOffer, isSelf bool) bool {
 			}
 		}()
 	}
-	return true
 }
 
 // previewImage is img made small enough to keep under its message: the
@@ -121,6 +127,11 @@ func (a *App) openMedia(id string) {
 	a.fileOfferMu.Lock()
 	m := a.media[id]
 	a.fileOfferMu.Unlock()
+	if sess := a.currentServer(); m == nil && sess != nil && strings.HasPrefix(id, "sum:") {
+		if name, data, ok := LoadServerMedia(sess.Code, id[len("sum:"):]); ok {
+			m = &p2p.FileOffer{TransferID: id, FileName: name, FileSize: int64(len(data)), Data: data}
+		}
+	}
 	if m == nil {
 		a.toast(T("This file is no longer kept; ask for it to be sent again"))
 		return

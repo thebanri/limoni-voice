@@ -603,6 +603,11 @@ func (a *App) handleLobbyKey(e driver.KeyEvent) {
 		lobby.CurrentCode = GenerateRoomCode()
 		lobby.SetToast(fmt.Sprintf("New room key generated: %s", lobby.CurrentCode))
 		return
+	case driver.KeyF6, driver.KeyF7, driver.KeyF8, driver.KeyF9, driver.KeyF10:
+		if i := int(e.Type - driver.KeyF6); i < len(lobby.Servers) {
+			a.openServer(lobby.Servers[i])
+		}
+		return
 	}
 
 	if e.Ctrl && (e.Ch == 'v' || e.Ch == 'V') {

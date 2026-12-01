@@ -35,6 +35,23 @@ func (n *P2PNode) SendCodeSnippet(title string, codeContent string) error {
 
 // SendFileBytes streams raw file or code bytes to all peers with E2EE chunking
 func (n *P2PNode) SendFileBytes(fileName string, data []byte, isCode bool) error {
+	return n.sendFileBytes("", fileName, data, isCode)
+}
+
+// SendFileBytesTo streams a file to one member only.
+func (n *P2PNode) SendFileBytesTo(peerID, fileName string, data []byte) error {
+	return n.sendFileBytes(peerID, fileName, data, false)
+}
+
+// sendFileBytes sends a file to member to, or to the room when to is "".
+func (n *P2PNode) sendFileBytes(to, fileName string, data []byte, isCode bool) error {
+	send := func(pkt *P2PPacket) {
+		if to == "" {
+			n.sendRedundant(pkt, protocol.FrameReliable)
+		} else {
+			n.sendToMember(to, pkt, protocol.FrameReliable)
+		}
+	}
 	n.mu.RLock()
 	if !n.IsConnected || len(n.Peers) == 0 {
 		n.mu.RUnlock()
@@ -63,6 +80,7 @@ func (n *P2PNode) SendFileBytes(fileName string, data []byte, isCode bool) error
 		RoomCode: room,
 		SenderID: senderID,
 		Nickname: nickname,
+		TargetID: to,
 		FileMeta: &FileMetadata{
 			TransferID:  transferID,
 			FileName:    fileName,
@@ -73,7 +91,7 @@ func (n *P2PNode) SendFileBytes(fileName string, data []byte, isCode bool) error
 		},
 		Timestamp: time.Now().UnixMilli(),
 	}
-	n.sendRedundant(&headerPkt, protocol.FrameReliable)
+	send(&headerPkt)
 
 	go func() {
 		startTime := time.Now()
@@ -100,9 +118,10 @@ func (n *P2PNode) SendFileBytes(fileName string, data []byte, isCode bool) error
 					Checksum:    checksum,
 				},
 				Payload:   chunkData,
+				TargetID:  to,
 				Timestamp: time.Now().UnixMilli(),
 			}
-			n.sendRedundant(&chunkPkt, protocol.FrameReliable)
+			send(&chunkPkt)
 
 			elapsed := time.Since(startTime).Seconds()
 			var speed float64
@@ -124,7 +143,7 @@ func (n *P2PNode) SendFileBytes(fileName string, data []byte, isCode bool) error
 // handleFilePacketLocked processes file header and chunk packets. Caller holds n.mu.
 func (n *P2PNode) handleFilePacketLocked(pkt *P2PPacket) {
 	meta := pkt.FileMeta
-	if meta == nil || meta.TransferID == "" {
+	if meta == nil || meta.TransferID == "" || (pkt.TargetID != "" && pkt.TargetID != n.LocalID) {
 		return
 	}
 
@@ -308,4 +327,24 @@ func SaveAcceptedFile(offer *FileOffer) (string, error) {
 		return "", err
 	}
 	return destPath, nil
+}
+
+// RequestMedia asks member peerID for the picture whose SHA-256 is checksum (hex); one that
+// has it sends it with SendFileBytesTo.
+func (n *P2PNode) RequestMedia(peerID, checksum string) {
+	n.mu.Lock()
+	room := n.roomID
+	n.seqCounter++
+	seq := n.seqCounter
+	n.mu.Unlock()
+	n.sendToMember(peerID, &P2PPacket{
+		Type:      PacketMediaRequest,
+		RoomCode:  room,
+		SenderID:  n.LocalID,
+		Nickname:  n.Nickname,
+		TargetID:  peerID,
+		Seq:       seq,
+		Payload:   []byte(checksum),
+		Timestamp: time.Now().UnixMilli(),
+	}, protocol.FrameReliable)
 }

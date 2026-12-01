@@ -94,7 +94,7 @@ func (a *App) playSound(text string) bool {
 			pcm, err = decodeSound(data, p2p.SoundboardMaxSeconds)
 		}
 		if err == nil {
-			a.audio.PlaySoundboard(pcm)
+			a.audio.PlaySoundboard(pcm, false)
 			err = a.node.SendSoundboard(name, pcm)
 		}
 		if err != nil {

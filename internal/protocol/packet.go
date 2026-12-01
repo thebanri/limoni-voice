@@ -52,6 +52,12 @@ const (
 	PacketScreenPreview // Sharer → room: Payload = a JPEG of the share, sent as it starts and once a minute
 
 	PacketSoundboard // Member → room: a /music sound (see p2p.encodeSoundboard)
+
+	PacketMusic         // /player owner → room: an Opus frame of the music (Seq, Timestamp, Payload)
+	PacketPlayerState   // /player owner → room: what plays (see p2p.encodePlayerState); empty Payload = stopped
+	PacketPlayerControl // Member → /player owner (TargetID): Payload = [command u8][argument i32]
+
+	PacketMediaRequest // Member → member (TargetID): send me the picture whose SHA-256 (hex) is Payload
 )
 
 // FileMetadata describes a chunked file / code snippet transfer.

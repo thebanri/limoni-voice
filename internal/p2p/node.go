@@ -58,8 +58,12 @@ type P2PNode struct {
 	OnLog             func(msg string)
 	OnPeerEvent       func(event string, peer *PeerInfo)
 	OnRoomCodeChanged func(newCode string)
-	stopChan          chan struct{}
-	stopOnce          sync.Once
+	// KeepRoomCode keeps the key of a room we host when the relay already has a room by its ID
+	// (a server's key is fixed): OnRoomInUse is called instead of picking a new key.
+	KeepRoomCode bool
+	OnRoomInUse  func()
+	stopChan     chan struct{}
+	stopOnce     sync.Once
 	// Dedicated broadcast sender socket with SO_BROADCAST (works on Windows too)
 	bcastSendConn *net.UDPConn
 	// Optional direct LAN target peer address
@@ -181,6 +185,11 @@ type P2PNode struct {
 	OnChatHistoryToggled func(off bool)           // the host turned the room's chat history on or off
 	OnDebugLog           func(msg string)
 
+	// The room's /player (player.go), all under mu.
+	player     PlayerState    // what plays; OwnerID is "" when nothing does
+	playerTs   int64          // timestamp of the owner's state packet player came from
+	playerCtrl chan playerCmd // our own player's commands while it is on
+
 	// Room Security (Lock & PIN Protection)
 	IsLocked     bool
 	RoomPIN      string
@@ -192,6 +201,7 @@ type P2PNode struct {
 	OnFileTransferProgress func(transferID string, fileName string, transferred int64, total int64, speed float64, isUpload bool, done bool, err error)
 	OnFileReceived         func(transferID string, fileName string, filePath string, isCode bool, content string)
 	OnFileOfferReceived    func(offer *FileOffer)
+	OnMediaRequest         func(fromID, checksum string) // a member asks for a picture (RequestMedia)
 }
 
 func NewP2PNode(localID, nickname string, audio *engine.AudioEngine) *P2PNode {
@@ -579,6 +589,22 @@ func (n *P2PNode) resetJoinStateLocked() {
 }
 
 // failJoin aborts a pending join with a user-visible reason.
+// roomNotOpenReasons are the join failures that mean nobody has the room open.
+var roomNotOpenReasons = map[string]bool{
+	"Room not found or currently closed":                                                                              true, // the relay's
+	"Room host is currently offline":                                                                                  true,
+	"This room is not currently open! Make sure your friend has opened the room.":                                     true,
+	"Room not found on local network! Make sure your friend has opened the room.":                                     true,
+	"Room not found via relay! Make sure your friend has opened the room and both are connected to the relay server.": true,
+}
+
+// RoomNotOpen reports whether a join failed, with reason, because nobody has the room open.
+func RoomNotOpen(reason string) bool { return roomNotOpenReasons[reason] }
+
+// RoomClosing reports whether a join failed, with reason, because the room's members all left
+// a moment ago: the relay keeps it a while for them to come back, and nobody else can open it.
+func RoomClosing(reason string) bool { return reason == "Room host is currently offline" }
+
 func (n *P2PNode) failJoin(reason string) {
 	n.mu.Lock()
 	if !n.Connecting || n.IsConnected {
@@ -634,6 +660,8 @@ func (n *P2PNode) LeaveRoom() {
 		n.rekeyTimer.Stop()
 		n.rekeyTimer = nil
 	}
+	n.stopPlayerLocked()
+	n.player = PlayerState{}
 	n.hostToken = ""
 	n.memberToken = ""
 	if !n.IsConnected && !n.Connecting {
@@ -1403,7 +1431,7 @@ func (n *P2PNode) handlePacket(pkt *P2PPacket, raddr *net.UDPAddr) {
 
 	// Verify packet timestamp freshness and deduplication for state control packets to prevent Replay Attacks
 	switch pkt.Type {
-	case PacketLeave, PacketKick, PacketRoomLocked, PacketRoomFull, PacketScreenShareStart, PacketScreenShareStop, PacketPortHop, PacketJoinRequest, PacketMuteState, PacketRekey, PacketSoundboard:
+	case PacketLeave, PacketKick, PacketRoomLocked, PacketRoomFull, PacketScreenShareStart, PacketScreenShareStop, PacketPortHop, PacketJoinRequest, PacketMuteState, PacketRekey, PacketSoundboard, PacketPlayerControl, PacketMediaRequest:
 		if pkt.Timestamp > 0 {
 			nowMs := time.Now().UnixMilli()
 			diff := nowMs - pkt.Timestamp
@@ -1865,6 +1893,14 @@ func (n *P2PNode) handlePacket(pkt *P2PPacket, raddr *net.UDPAddr) {
 
 	case PacketChatPart:
 		n.handleChatPartLocked(pkt)
+
+	case PacketMediaRequest:
+		if cb := n.OnMediaRequest; cb != nil && pkt.TargetID == n.LocalID && len(pkt.Payload) == 64 {
+			go cb(pkt.SenderID, string(pkt.Payload))
+		}
+
+	case PacketMusic, PacketPlayerState, PacketPlayerControl:
+		n.handlePlayerPacketLocked(pkt)
 
 	case PacketSoundboard:
 		go n.playSoundboard(pkt.Nickname, pkt.Payload)

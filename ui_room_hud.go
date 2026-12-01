@@ -260,7 +260,8 @@ func (r *RoomView) hudControlItems(node *p2p.P2PNode, audio *engine.AudioEngine,
 		}
 	}}
 
-	return []flowItem{mic, deafen, share, noise, sfx, leave}
+	items := append([]flowItem{mic, deafen, share, noise, sfx}, r.playerItems(node, audio)...)
+	return append(items, leave)
 }
 
 func (r *RoomView) renderCompactHUD(frame *terminal.Frame, area cell.Rect, node *p2p.P2PNode, audio *engine.AudioEngine) {

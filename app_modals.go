@@ -274,6 +274,9 @@ func (a *App) showNextFileOffer() {
 }
 
 func (a *App) enqueueFileOffer(offer *p2p.FileOffer) {
+	if a.takeServerMedia(offer) {
+		return
+	}
 	if a.addMedia(offer, false) {
 		a.audio.PlaySound(engine.SoundChat)
 		a.notifier.Notify(offer.SenderNick, mediaLabel(offer.FileName))
