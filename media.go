@@ -127,7 +127,7 @@ func (a *App) openMedia(id string) {
 	a.fileOfferMu.Lock()
 	m := a.media[id]
 	a.fileOfferMu.Unlock()
-	if sess := a.currentServer(); m == nil && sess != nil && strings.HasPrefix(id, "sum:") {
+	if sess := a.currentServer(); m == nil && sess != nil && sess.Code != "" && strings.HasPrefix(id, "sum:") {
 		if name, data, ok := LoadServerMedia(sess.Code, id[len("sum:"):]); ok {
 			m = &p2p.FileOffer{TransferID: id, FileName: name, FileSize: int64(len(data)), Data: data}
 		}

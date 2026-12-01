@@ -475,7 +475,7 @@ func (a *App) wireRoomCallbacks() {
 		}()
 	}
 	room.OnSendClipboardImage = func() {
-		if a.currentServer() == nil && aloneInRoom() {
+		if a.serverImageToSend("clipboard.png") == nil && aloneInRoom() {
 			return
 		}
 		// Files copied in a file manager first: they keep their names.
@@ -586,7 +586,8 @@ func (a *App) startHost() {
 		fallback = "User_" + a.lobby.CurrentCode[:4]
 	}
 	a.node.Nickname = a.nickname(fallback)
-	a.node.KeepRoomCode = a.currentServer() != nil
+	s := a.currentServer()
+	a.node.KeepRoomCode = s != nil && s.Code != ""
 	if a.node.KeepRoomCode {
 		a.node.SetRoomLimit(p2p.MaxPeers) // a server holds as many as a room can
 	} else {
@@ -689,6 +690,9 @@ func (a *App) joinRoom(code string) {
 		func(hostNick string) {
 			a.lobby.IsConnecting = false
 			a.enterJoinedRoom(cleanCode, hostNick)
+			if s, ok := serverByCode(cleanCode); ok {
+				a.enterServer(s) // a server of the list, joined by its key
+			}
 		},
 		func(reason string) {
 			a.lobby.IsConnecting = false

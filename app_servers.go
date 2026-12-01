@@ -20,7 +20,9 @@ const (
 	serverMediaRetry = 20 * time.Second // a member asked for a picture that did not come: ask another
 )
 
-// serverSession is the server we are in.
+// serverSession is the server we are in. One with no Code is a room we did not open as a
+// server whose chat names server pictures (we came in by its key): they are fetched and shown,
+// but nothing is kept on disk.
 type serverSession struct {
 	Server
 	stop    chan struct{}
@@ -38,6 +40,18 @@ type missingMedia struct {
 func (a *App) currentServer() *serverSession {
 	a.serverMu.Lock()
 	defer a.serverMu.Unlock()
+	return a.server
+}
+
+// mediaSession is the server we are in, or, in any other room, a session that only fetches
+// the pictures its chat names.
+func (a *App) mediaSession() *serverSession {
+	a.serverMu.Lock()
+	defer a.serverMu.Unlock()
+	if a.server == nil {
+		a.server = &serverSession{stop: make(chan struct{}), missing: map[string]*missingMedia{}}
+		go a.serverLoop(a.server)
+	}
 	return a.server
 }
 
@@ -148,11 +162,24 @@ func (a *App) retryServer(s Server, try int) {
 	})
 }
 
+// serverByCode is the server in the list whose key is code.
+func serverByCode(code string) (Server, bool) {
+	for _, s := range LoadServers() {
+		if s.Code == code {
+			return s, true
+		}
+	}
+	return Server{}, false
+}
+
 // enterServer brings the server's kept chat into the room we just entered and starts keeping
 // what is said in it.
 func (a *App) enterServer(s Server) {
 	a.serverMu.Lock()
 	if a.server == nil || a.server.Code != s.Code {
+		if a.server != nil {
+			close(a.server.stop) // a session that only fetched pictures
+		}
 		a.server = &serverSession{Server: s, stop: make(chan struct{}), missing: map[string]*missingMedia{}}
 	}
 	sess := a.server
@@ -207,6 +234,9 @@ func (a *App) serverLoop(sess *serverSession) {
 
 // saveServerChat writes the room's chat to the server's file when it changed.
 func (a *App) saveServerChat(sess *serverSession) {
+	if sess.Code == "" {
+		return
+	}
 	entries := a.node.ChatHistory()
 	if len(entries) == 0 {
 		return // never wipe a server's chat with a room that has none (left, or history off)
@@ -230,13 +260,12 @@ func (a *App) saveServerChat(sess *serverSession) {
 
 // wantServerMedia shows a picture the chat names: from disk, or asked of the members.
 func (a *App) wantServerMedia(sum, name, from string) {
-	sess := a.currentServer()
-	if sess == nil {
-		return
-	}
-	if _, data, ok := LoadServerMedia(sess.Code, sum); ok {
-		a.keepMedia(&p2p.FileOffer{TransferID: "sum:" + sum, SenderID: from, FileName: name, FileSize: int64(len(data)), Checksum: sum, Data: data})
-		return
+	sess := a.mediaSession()
+	if sess.Code != "" {
+		if _, data, ok := LoadServerMedia(sess.Code, sum); ok {
+			a.keepMedia(&p2p.FileOffer{TransferID: "sum:" + sum, SenderID: from, FileName: name, FileSize: int64(len(data)), Checksum: sum, Data: data})
+			return
+		}
 	}
 	a.serverMu.Lock()
 	if sess.missing[sum] == nil {
@@ -278,14 +307,19 @@ func (a *App) askMissingMedia(sess *serverSession) {
 	}
 }
 
-// sendServerMedia answers a member's request for a picture we keep.
+// sendServerMedia answers a member's request for a picture we keep, on disk or in memory.
 func (a *App) sendServerMedia(from, sum string) {
-	sess := a.currentServer()
-	if sess == nil {
-		return
+	if sess := a.currentServer(); sess != nil && sess.Code != "" {
+		if name, data, ok := LoadServerMedia(sess.Code, sum); ok {
+			_ = a.node.SendFileBytesTo(from, name, data)
+			return
+		}
 	}
-	if name, data, ok := LoadServerMedia(sess.Code, sum); ok {
-		_ = a.node.SendFileBytesTo(from, name, data)
+	a.fileOfferMu.Lock()
+	m := a.media["sum:"+sum]
+	a.fileOfferMu.Unlock()
+	if m != nil {
+		_ = a.node.SendFileBytesTo(from, m.FileName, m.Data)
 	}
 }
 
@@ -303,8 +337,10 @@ func (a *App) takeServerMedia(m *p2p.FileOffer) bool {
 	if want == nil {
 		return false
 	}
-	if err := SaveServerMedia(sess.Code, m.Checksum, want.name, m.Data); err != nil {
-		a.room.AddLog(Tf("[SERVER] Could not keep %s: %v", want.name, err))
+	if sess.Code != "" {
+		if err := SaveServerMedia(sess.Code, m.Checksum, want.name, m.Data); err != nil {
+			a.room.AddLog(Tf("[SERVER] Could not keep %s: %v", want.name, err))
+		}
 	}
 	m.TransferID, m.FileName = "sum:"+m.Checksum, want.name
 	a.keepMedia(m)
@@ -330,19 +366,19 @@ func (a *App) sendServerImage(sess *serverSession, name string, data []byte) {
 	a.keepMedia(&p2p.FileOffer{TransferID: "sum:" + sum, SenderID: a.node.LocalID, SenderNick: a.node.Nickname, FileName: name, FileSize: int64(len(data)), Checksum: sum, Data: data})
 }
 
-// serverImageToSend reports whether a file we send goes as a server picture.
+// serverImageToSend is the server a picture we send goes to as a server picture, or nil.
 func (a *App) serverImageToSend(name string) *serverSession {
-	if !imageFileExts[strings.ToLower(filepath.Ext(name))] {
-		return nil
+	if sess := a.currentServer(); sess != nil && sess.Code != "" && imageFileExts[strings.ToLower(filepath.Ext(name))] {
+		return sess
 	}
-	return a.currentServer()
+	return nil
 }
 
 // showServerMessage shows a live chat message of a server, a picture marker as its picture;
 // it reports false for a message that is not a marker.
 func (a *App) showServerMessage(senderID, nickname, text string, ts time.Time) bool {
 	sum, name, ok := parseImageMarker(text)
-	if !ok || a.currentServer() == nil {
+	if !ok {
 		return false
 	}
 	a.audio.PlaySound(engine.SoundChat)
@@ -355,7 +391,7 @@ func (a *App) showServerMessage(senderID, nickname, text string, ts time.Time) b
 // renameServer handles /rename <name> in a server.
 func (a *App) renameServer(name string) {
 	sess := a.currentServer()
-	if sess == nil {
+	if sess == nil || sess.Code == "" {
 		a.room.SetToast(T("Only a server can be renamed"))
 		return
 	}
