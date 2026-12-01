@@ -589,7 +589,11 @@ func (a *App) startHost() {
 	s := a.currentServer()
 	a.node.KeepRoomCode = s != nil && s.Code != ""
 	if a.node.KeepRoomCode {
-		a.node.SetRoomLimit(p2p.MaxPeers) // a server holds as many as a room can
+		limit := p2p.MaxPeers // a server holds as many as a room can, unless its members said less
+		if s.Limit > 0 {
+			limit = s.Limit
+		}
+		a.node.SetRoomLimit(limit)
 	} else {
 		a.node.SetRoomLimit(a.lobby.RoomLimit)
 	}
@@ -652,8 +656,14 @@ func (a *App) roomLimitCommand(args []string) {
 		a.room.SetToast(Tf("Usage: /limit <%d-%d>", p2p.MinRoomLimit, p2p.MaxPeers))
 		return
 	}
-	a.setRoomLimit(n)
-	a.room.AddLog(Tf("[ROOM] Room limit set to %d members", a.lobby.RoomLimit))
+	if s := a.currentServer(); s != nil && s.Code != "" {
+		n = a.node.SetRoomLimit(n) // the server's own: kept in its list entry (syncServerLimit), not the default
+		a.syncServerLimit(s)
+		a.room.SetToast(Tf("Room limit: %d members", n))
+	} else {
+		a.setRoomLimit(n)
+	}
+	a.room.AddLog(Tf("[ROOM] Room limit set to %d members", a.node.RoomLimit()))
 }
 
 func (a *App) chatHistoryNotice(off bool) {

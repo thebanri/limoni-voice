@@ -31,6 +31,8 @@ func TestServerSyncOverRelay(t *testing.T) {
 		}
 	}
 
+	host.SetRoomLimit(5)
+	joiner.SetRoomLimit(2) // left from a room it hosted before: forgotten on joining
 	host.HostRoom(code)
 	host.SeedChatHistory([]ChatEntry{{SenderID: "old1", Nickname: "Old", Text: "from the host", Timestamp: time.UnixMilli(1000)}})
 	waitFor(t, "host registered on relay", 3*time.Second, func() bool {
@@ -43,6 +45,10 @@ func TestServerSyncOverRelay(t *testing.T) {
 			t.Fatalf("join failed: %+v", res)
 		}
 	}
+	if l := joiner.KnownRoomLimit(); l != 0 && l != 5 {
+		t.Fatalf("a joiner knows the limit as %d before the host said it", l)
+	}
+	waitFor(t, "the host's limit heard", 6*time.Second, func() bool { return joiner.KnownRoomLimit() == 5 })
 	joiner.SeedChatHistory([]ChatEntry{{SenderID: "old2", Nickname: "Old", Text: "from the joiner", Timestamp: time.UnixMilli(2000)}})
 	joiner.ShareChatHistory()
 

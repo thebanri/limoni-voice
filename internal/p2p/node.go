@@ -481,6 +481,7 @@ func (n *P2PNode) RequestJoinRoom(roomCode string, timeout time.Duration, onSucc
 	n.HostID = ""
 	n.HostNick = ""
 	n.Peers = make(map[string]*PeerInfo)
+	n.roomLimit.Store(0) // not known until the host's ping says it
 	n.OnJoinSuccess = onSuccess
 	n.OnJoinFailed = onFailed
 	lan := n.isLanMode()
@@ -2104,6 +2105,10 @@ func (n *P2PNode) RoomLimit() int {
 	}
 	return MaxPeers
 }
+
+// KnownRoomLimit is the room limit as set by us as host or heard from the host's pings; 0
+// when a member has not heard it yet.
+func (n *P2PNode) KnownRoomLimit() int { return int(n.roomLimit.Load()) }
 
 // SetRoomLimit sets how many members the room holds, from MinRoomLimit to MaxPeers, and
 // returns the limit set. Members already in stay; the host's pings tell the others.

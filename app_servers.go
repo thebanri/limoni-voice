@@ -228,7 +228,24 @@ func (a *App) serverLoop(sess *serverSession) {
 		case <-t.C:
 		}
 		a.saveServerChat(sess)
+		a.syncServerLimit(sess)
 		a.askMissingMedia(sess)
+	}
+}
+
+// syncServerLimit keeps the server's member limit, as its host set it, in the list, so the
+// server holds as many whoever opens it next.
+func (a *App) syncServerLimit(sess *serverSession) {
+	limit := a.node.KnownRoomLimit()
+	a.serverMu.Lock()
+	changed := sess.Code != "" && limit > 0 && limit != sess.Limit
+	if changed {
+		sess.Limit = limit
+	}
+	a.serverMu.Unlock()
+	if changed {
+		list, err := SetServerLimit(sess.Code, limit)
+		a.refreshServers(list, err)
 	}
 }
 

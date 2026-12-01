@@ -45,8 +45,9 @@ func TestServerList(t *testing.T) {
 		t.Fatalf("servers.json holds the key in the clear: %s", raw)
 	}
 	RenameServer(b.Code, "Oyun")
+	SetServerLimit(b.Code, 5)
 	RemoveServer(a.Code)
-	if list := LoadServers(); len(list) != 1 || list[0].Name != "Oyun" {
+	if list := LoadServers(); len(list) != 1 || list[0].Name != "Oyun" || list[0].Limit != 5 {
 		t.Fatalf("after rename and remove: %+v", list)
 	}
 }

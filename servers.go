@@ -35,14 +35,16 @@ const (
 
 // Server is a server in the lobby's list.
 type Server struct {
-	Name string
-	Code string
+	Name  string
+	Code  string
+	Limit int // members it holds; 0: p2p.MaxPeers
 }
 
 // serverDisk is a server as servers.json holds it: the key sealed.
 type serverDisk struct {
-	Name string `json:"name"`
-	Code []byte `json:"code"`
+	Name  string `json:"name"`
+	Code  []byte `json:"code"`
+	Limit int    `json:"limit,omitempty"`
 }
 
 var serverFilesMu sync.Mutex // servers.json and the servers' folders
@@ -143,7 +145,7 @@ func loadServersLocked() []Server {
 	var out []Server
 	for _, d := range disk {
 		if code, err := openServerData(d.Code); err == nil {
-			out = append(out, Server{Name: d.Name, Code: string(code)})
+			out = append(out, Server{Name: d.Name, Code: string(code), Limit: d.Limit})
 		}
 	}
 	return out
@@ -160,7 +162,7 @@ func saveServersLocked(list []Server) error {
 		if err != nil {
 			return err
 		}
-		disk = append(disk, serverDisk{Name: s.Name, Code: code})
+		disk = append(disk, serverDisk{Name: s.Name, Code: code, Limit: s.Limit})
 	}
 	data, err := json.MarshalIndent(disk, "", "  ")
 	if err != nil {
@@ -201,6 +203,18 @@ func AddServer(s Server) ([]Server, error) {
 func RemoveServer(code string) ([]Server, error) {
 	return updateServers(func(list []Server) []Server {
 		return slices.DeleteFunc(list, func(o Server) bool { return o.Code == code })
+	})
+}
+
+// SetServerLimit keeps how many members the server with code holds.
+func SetServerLimit(code string, limit int) ([]Server, error) {
+	return updateServers(func(list []Server) []Server {
+		for i := range list {
+			if list[i].Code == code {
+				list[i].Limit = limit
+			}
+		}
+		return list
 	})
 }
 
