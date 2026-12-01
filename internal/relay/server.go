@@ -817,7 +817,7 @@ func (s *Server) kick(c *client, target string, ban bool) {
 		s.releaseUDPTokenLocked(kicked)
 		kicked.roomCode = ""
 	}
-	ns := s.removeMemberLocked(rm, m)
+	ns := s.removeMemberLocked(rm, m, false)
 	s.mu.Unlock()
 
 	s.metrics.kicked.Add(1)
@@ -925,7 +925,7 @@ func (s *Server) detachLocked(c *client, explicit bool) notices {
 			var ns notices
 			if r := s.rooms[code]; r != nil {
 				if mm := r.members[id]; mm != nil && mm.client == nil {
-					ns = s.removeMemberLocked(r, mm)
+					ns = s.removeMemberLocked(r, mm, false)
 				}
 			}
 			s.mu.Unlock()
@@ -933,10 +933,14 @@ func (s *Server) detachLocked(c *client, explicit bool) notices {
 		})
 		return nil
 	}
-	return s.removeMemberLocked(rm, m)
+	return s.removeMemberLocked(rm, m, true)
 }
 
-func (s *Server) removeMemberLocked(rm *room, m *member) notices {
+// removeMemberLocked takes m out of rm. A room it leaves empty is kept for the grace period, so
+// a member that lost its connection can come back to it, or closed now when m left on purpose
+// (closeEmpty): nobody is coming back, and a room of a fixed key (a server) can be opened
+// again at once.
+func (s *Server) removeMemberLocked(rm *room, m *member, closeEmpty bool) notices {
 	if m.graceTimer != nil {
 		m.graceTimer.Stop()
 		m.graceTimer = nil
@@ -962,8 +966,14 @@ func (s *Server) removeMemberLocked(rm *room, m *member) notices {
 			p.pendingRoom = ""
 			delete(rm.pending, id)
 		}
-		rm.emptySince = time.Now()
 		code := rm.code
+		if closeEmpty {
+			delete(s.rooms, code)
+			s.metrics.roomsExpired.Add(1)
+			s.log.Info("room closed", "room", code, "reason", "last member left")
+			return ns
+		}
+		rm.emptySince = time.Now()
 		time.AfterFunc(s.cfg.GracePeriod, func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()

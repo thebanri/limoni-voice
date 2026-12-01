@@ -543,3 +543,23 @@ func TestIdleRoomMetrics(t *testing.T) {
 		t.Fatalf("idle age missing:\n%s", body)
 	}
 }
+
+// A room its last member leaves on purpose closes at once, so its key can be hosted again
+// right away (a server reopened by another member); one whose last member only dropped is
+// kept for the grace period.
+func TestRoomClosesWhenLastMemberLeaves(t *testing.T) {
+	_, url := newTestServer(t, Config{GracePeriod: 5 * time.Second})
+	h, _ := host(t, url, "4444", "host_1")
+	h.send(protocol.Signal{Type: protocol.SigLeave})
+	time.Sleep(50 * time.Millisecond)
+	host(t, url, "4444", "host_2")
+
+	h, _ = host(t, url, "5555", "host_3")
+	h.conn.Close()
+	time.Sleep(50 * time.Millisecond)
+	other := dial(t, url)
+	other.send(protocol.Signal{Type: protocol.SigHostRoom, Proto: protocol.SignalVersion, RoomCode: "5555", SenderID: "host_4"})
+	if e := other.expect(protocol.SigError); !strings.HasPrefix(e.Message, "ROOM_IN_USE") {
+		t.Fatalf("a dropped host's room was taken over: %+v", e)
+	}
+}
