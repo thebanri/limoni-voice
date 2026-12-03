@@ -107,6 +107,7 @@ type P2PNode struct {
 	joinHostID       string
 	joinHostAddr     *net.UDPAddr
 	joinAuth         []byte
+	rejoining        bool // connected, but proving the room key to the relay again
 	joinSessions     map[string]*joinSession
 	handshakeFails   []time.Time
 	handshakePauseTo time.Time

@@ -185,6 +185,14 @@ func (a *App) enterServer(s Server) {
 	sess := a.server
 	a.serverMu.Unlock()
 
+	// A member may become the server's host: the key stays fixed for it too.
+	a.node.KeepRoomCode = true
+	if a.node.OnRoomInUse == nil {
+		a.node.OnRoomInUse = func() {
+			a.leaveRoom()
+			a.retryServer(s, 0)
+		}
+	}
 	a.node.SetChatHistory(true) // a server keeps its chat, whatever the user's /history is
 	entries := LoadServerChat(s.Code)
 	a.node.SeedChatHistory(entries)
@@ -211,7 +219,7 @@ func (a *App) closeServer() {
 	sess := a.server
 	a.server = nil
 	a.serverMu.Unlock()
-	a.node.OnRoomInUse = nil
+	a.node.OnRoomInUse, a.node.KeepRoomCode = nil, false
 	if sess != nil {
 		close(sess.stop)
 		a.saveServerChat(sess)

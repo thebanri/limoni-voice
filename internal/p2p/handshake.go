@@ -92,6 +92,14 @@ func (n *P2PNode) ensureJoinClientLocked() error {
 	return nil
 }
 
+// joiningLocked reports whether a handshake of ours with the host is under way.
+func (n *P2PNode) joiningLocked() bool {
+	if n.IsConnected {
+		return n.rejoining && !n.IsHost
+	}
+	return n.Connecting
+}
+
 // handleJoinPending starts the handshake once the relay accepted our join request.
 func (n *P2PNode) handleJoinPending(msg protocol.Signal) {
 	if msg.Proto < protocol.SignalVersion {
@@ -99,7 +107,13 @@ func (n *P2PNode) handleJoinPending(msg protocol.Signal) {
 		return
 	}
 	n.mu.Lock()
-	if !n.Connecting || n.IsConnected {
+	if n.IsConnected && !n.IsHost {
+		// The relay forgot us (it restarted, or we were away past its grace period): prove
+		// the room key again without leaving the room.
+		n.rejoining = true
+		n.joinClient, n.joinAuth, n.joinHostID = nil, nil, ""
+	}
+	if !n.joiningLocked() {
 		n.mu.Unlock()
 		return
 	}
@@ -120,7 +134,7 @@ func (n *P2PNode) handleJoinPending(msg protocol.Signal) {
 // processChallenge verifies the host knows the room secret and returns our auth message.
 func (n *P2PNode) processChallenge(hostID, hostNick string, challenge []byte, lanAddr *net.UDPAddr) ([]byte, bool) {
 	n.mu.Lock()
-	if !n.Connecting || n.IsConnected || n.joinClient == nil {
+	if !n.joiningLocked() || n.joinClient == nil {
 		n.mu.Unlock()
 		return nil, false
 	}
@@ -195,11 +209,11 @@ func (n *P2PNode) processResult(hostID string, result []byte, lanAddr *net.UDPAd
 		return
 	}
 	n.mu.Lock()
-	if !n.Connecting || n.IsConnected || n.joinClient == nil || (n.joinHostID != "" && n.joinHostID != hostID) {
+	if !n.joiningLocked() || n.joinClient == nil || (n.joinHostID != "" && n.joinHostID != hostID) {
 		n.mu.Unlock()
 		return
 	}
-	if n.keyring != nil {
+	if n.keyring != nil && !n.rejoining {
 		n.mu.Unlock()
 		return // duplicate result
 	}
@@ -231,6 +245,7 @@ func (n *P2PNode) processResult(hostID string, result []byte, lanAddr *net.UDPAd
 		n.joinVouchUntil = time.Now().Add(joinVouchPeriod)
 	}
 	n.keyring = keyring
+	n.rejoining = false
 	lan := lanAddr != nil
 	n.mu.Unlock()
 
@@ -261,13 +276,17 @@ func (n *P2PNode) recordHandshakeFailureLocked(why string) {
 	}
 }
 
-func (n *P2PNode) decideAdmissionLocked(pin string) byte {
+func (n *P2PNode) decideAdmissionLocked(joinerID, pin string) byte {
+	others := len(n.Peers)
+	if n.Peers[joinerID] != nil {
+		others-- // a member coming back through the relay does not take a second place
+	}
 	switch {
 	case n.IsLocked && n.RoomPIN == "":
 		return e2ee.StatusLocked
 	case n.IsLocked && pin != n.RoomPIN:
 		return e2ee.StatusPinRequired
-	case len(n.Peers) >= n.RoomLimit()-1:
+	case others >= n.RoomLimit()-1:
 		return e2ee.StatusFull
 	default:
 		return e2ee.StatusOK
@@ -341,7 +360,7 @@ func (n *P2PNode) processAuth(joinerID string, auth []byte) (result []byte, stat
 		s.nickname = ja.Nickname
 	}
 	if ja.HasKey {
-		status = n.decideAdmissionLocked(ja.PIN)
+		status = n.decideAdmissionLocked(joinerID, ja.PIN)
 	} else {
 		status = e2ee.StatusOutdated
 	}
@@ -408,7 +427,7 @@ func (n *P2PNode) ApproveJoin(joinerID string, allow bool) bool {
 	}
 	status := byte(e2ee.StatusDenied)
 	if allow {
-		status = n.decideAdmissionLocked(s.pin) // the room may have filled or locked meanwhile
+		status = n.decideAdmissionLocked(joinerID, s.pin) // the room may have filled or locked meanwhile
 	}
 	if err := n.finishAdmissionLocked(joinerID, s, status); err != nil {
 		n.mu.Unlock()
@@ -674,6 +693,7 @@ func (n *P2PNode) resetMemberTrackingLocked() {
 	n.bannedIDs = make(map[string]bool)
 	n.bannedIPs = make(map[string]bool)
 	n.kickedHandled = false
+	n.rejoining = false
 	n.activeRelay = "" // a new room picks its relay again
 	n.relayTried = 0
 }

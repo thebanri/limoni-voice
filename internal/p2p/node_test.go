@@ -1577,11 +1577,11 @@ func TestRoomLimitAdmission(t *testing.T) {
 	}
 	n.SetRoomLimit(3)
 	n.Peers["a"] = &PeerInfo{ID: "a"}
-	if got := n.decideAdmissionLocked(""); got != e2ee.StatusOK {
+	if got := n.decideAdmissionLocked("", ""); got != e2ee.StatusOK {
 		t.Fatalf("2 of 3: status %d", got)
 	}
 	n.Peers["b"] = &PeerInfo{ID: "b"}
-	if got := n.decideAdmissionLocked(""); got != e2ee.StatusFull {
+	if got := n.decideAdmissionLocked("", ""); got != e2ee.StatusFull {
 		t.Fatalf("3 of 3: status %d, want full", got)
 	}
 }

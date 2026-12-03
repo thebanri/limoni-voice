@@ -230,26 +230,7 @@ func (n *P2PNode) relayConnectionSupervisor(candidates []string, idx int, action
 		go n.relayWritePump(conn, priorityCh, reliableCh, videoCh, connCancel)
 		go n.relayPingLoop(connCancel)
 
-		endpoint := n.localEndpoint()
-		n.mu.RLock()
-		sig := protocol.Signal{
-			Proto:       protocol.SignalVersion,
-			RoomCode:    n.roomID,
-			SenderID:    n.LocalID,
-			Nickname:    n.Nickname,
-			Endpoint:    endpoint,
-			MemberToken: n.memberToken,
-		}
-		if action == "host" || n.IsHost {
-			sig.Type = protocol.SigHostRoom
-			sig.HostToken = n.hostToken
-			sig.IsLocked = n.IsLocked
-			sig.PinRequired = n.IsLocked && n.RoomPIN != ""
-		} else {
-			sig.Type = protocol.SigJoinRoom
-		}
-		n.mu.RUnlock()
-		n.sendRelaySignal(sig)
+		n.sendRoomSignal(action)
 
 		// Blocks until disconnect or cancel
 		n.relayListenLoop(conn, connCancel)
@@ -275,6 +256,47 @@ func (n *P2PNode) relayConnectionSupervisor(candidates []string, idx int, action
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// relayRejoinWait stays under the relay's 30 joins a minute.
+const relayRejoinWait = 5 * time.Second
+
+// sendRoomSignal asks the relay to host or join our room.
+func (n *P2PNode) sendRoomSignal(action string) {
+	endpoint := n.localEndpoint()
+	n.mu.RLock()
+	sig := protocol.Signal{
+		Proto:       protocol.SignalVersion,
+		RoomCode:    n.roomID,
+		SenderID:    n.LocalID,
+		Nickname:    n.Nickname,
+		Endpoint:    endpoint,
+		MemberToken: n.memberToken,
+	}
+	if action == "host" || n.IsHost {
+		sig.Type = protocol.SigHostRoom
+		sig.HostToken = n.hostToken
+		sig.IsLocked = n.IsLocked
+		sig.PinRequired = n.IsLocked && n.RoomPIN != ""
+	} else {
+		sig.Type = protocol.SigJoinRoom
+	}
+	n.mu.RUnlock()
+	n.sendRelaySignal(sig)
+}
+
+// rejoinLaterLocked asks the relay for our room again in a moment: it does not have us, and
+// the host may not have brought the room back yet. Caller holds n.mu.
+func (n *P2PNode) rejoinLaterLocked() {
+	conn, room := n.wsConn, n.roomID
+	time.AfterFunc(relayRejoinWait, func() {
+		n.mu.RLock()
+		same := n.IsConnected && !n.IsHost && n.wsConn == conn && n.roomID == room
+		n.mu.RUnlock()
+		if same {
+			n.sendRoomSignal("join")
+		}
+	})
 }
 
 func (n *P2PNode) relayPingLoop(cancel chan struct{}) {
@@ -717,6 +739,7 @@ func (n *P2PNode) handleRelaySignal(msg protocol.Signal) {
 				go n.sendPingToPeer(id)
 			}
 		} else if n.IsConnected {
+			n.HostID, n.HostNick = msg.SenderID, msg.Nickname
 			for _, p := range msg.Peers {
 				if p.SenderID != n.LocalID {
 					n.upsertSignalPeerLocked(p.SenderID, p.Nickname, p.Endpoint)
@@ -816,6 +839,10 @@ func (n *P2PNode) handleRelaySignal(msg protocol.Signal) {
 		go n.failJoin("This room is full!")
 
 	case protocol.SigRoomNotFound:
+		if n.IsConnected && !n.IsHost {
+			n.rejoinLaterLocked()
+			return
+		}
 		if next, ok := n.nextJoinRelayLocked(); ok {
 			cur := n.activeRelayLocked()
 			n.activeRelay = ""
@@ -830,6 +857,11 @@ func (n *P2PNode) handleRelaySignal(msg protocol.Signal) {
 		go n.failJoin(msgText)
 
 	case protocol.SigRejected:
+		// The relay's own timeouts, not the host turning us away: a member asks again.
+		if n.IsConnected && !n.IsHost && (msg.Message == "Host did not respond to the join request" || msg.Message == "Host changed, please retry") {
+			n.rejoinLaterLocked()
+			return
+		}
 		msgText := msg.Message
 		if msgText == "" {
 			msgText = "The host rejected the join request"
